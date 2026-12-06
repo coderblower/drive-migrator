@@ -93,11 +93,27 @@ export default function Accounts() {
                 </div>
               )}
               <div>
-                <div className="text-sm font-medium text-slate-900">{a.email}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium text-slate-900">{a.email}</span>
+                  {a.hasPhotosScope ? (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                      Drive + Photos
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                      Drive only
+                    </span>
+                  )}
+                </div>
                 <div className="text-xs text-slate-500">Connected {formatDate(a.createdAt)}</div>
               </div>
             </div>
-            <button className="btn-danger" onClick={() => remove(a)}>Disconnect</button>
+            <div className="flex items-center gap-2">
+              {!a.hasPhotosScope && (
+                <button className="btn-secondary" onClick={connect}>Reconnect for Photos</button>
+              )}
+              <button className="btn-danger" onClick={() => remove(a)}>Disconnect</button>
+            </div>
           </div>
         ))}
       </div>

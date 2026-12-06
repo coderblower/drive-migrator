@@ -7,20 +7,41 @@ import ProgressBar, { percent } from '../components/ProgressBar.jsx';
 export default function Transfers() {
   const [transfers, setTransfers] = useState(null);
   const [error, setError] = useState('');
+  const [busyId, setBusyId] = useState(null);
+
+  const load = () =>
+    api('/transfers')
+      .then((d) => setTransfers(d.transfers))
+      .catch((e) => setError(e.message));
 
   useEffect(() => {
     let stop = false;
-    const load = () =>
+    const poll = () =>
       api('/transfers')
         .then((d) => !stop && setTransfers(d.transfers))
         .catch((e) => !stop && setError(e.message));
-    load();
-    const timer = setInterval(load, 4000);
+    poll();
+    const timer = setInterval(poll, 4000);
     return () => {
       stop = true;
       clearInterval(timer);
     };
   }, []);
+
+  async function act(e, id, action) {
+    e.preventDefault();
+    e.stopPropagation();
+    setBusyId(id);
+    setError('');
+    try {
+      await api(`/transfers/${id}/${action}`, { method: 'POST' });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -42,9 +63,39 @@ export default function Transfers() {
                 </div>
                 <div className="truncate text-xs text-slate-500">
                   {t.sourceEmail} → {t.destEmail} · {formatDate(t.createdAt)}
+                  {t.options?.maxSpeedMbps ? ` · Max ${t.options.maxSpeedMbps} Mbps` : ''}
                 </div>
               </div>
-              <StatusBadge status={t.status} />
+              <div className="flex shrink-0 items-center gap-2">
+                {(t.status === 'running' || t.status === 'queued') && (
+                  <button
+                    className="btn-secondary !px-2.5 !py-1 text-xs"
+                    disabled={busyId === t.id}
+                    onClick={(e) => act(e, t.id, 'pause')}
+                  >
+                    Pause
+                  </button>
+                )}
+                {t.status === 'paused' && (
+                  <button
+                    className="btn-primary !px-2.5 !py-1 text-xs"
+                    disabled={busyId === t.id}
+                    onClick={(e) => act(e, t.id, 'resume')}
+                  >
+                    Resume
+                  </button>
+                )}
+                {(t.status === 'failed' || t.status === 'cancelled') && (
+                  <button
+                    className="btn-primary !px-2.5 !py-1 text-xs"
+                    disabled={busyId === t.id}
+                    onClick={(e) => act(e, t.id, 'retry')}
+                  >
+                    Retry
+                  </button>
+                )}
+                <StatusBadge status={t.status} />
+              </div>
             </div>
             <ProgressBar done={t.bytesDone} total={t.bytesTotal} status={t.status} />
             <div className="flex justify-between text-xs text-slate-500">

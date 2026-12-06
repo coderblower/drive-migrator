@@ -19,6 +19,8 @@ export default function TransferDetail() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [acting, setActing] = useState(false);
+  const [speedInput, setSpeedInput] = useState('');
+  const [editingSpeed, setEditingSpeed] = useState(false);
 
   async function load() {
     try {
@@ -44,6 +46,22 @@ export default function TransferDetail() {
       await load();
     } catch (e) {
       setError(e.message);
+    } finally {
+      setActing(false);
+    }
+  }
+
+  async function saveSpeed(e) {
+    e.preventDefault();
+    setActing(true);
+    setError('');
+    try {
+      const maxSpeedMbps = speedInput === '' ? null : Number(speedInput);
+      await api(`/transfers/${id}/speed`, { method: 'PATCH', body: { maxSpeedMbps } });
+      setEditingSpeed(false);
+      await load();
+    } catch (err) {
+      setError(err.message);
     } finally {
       setActing(false);
     }
@@ -100,9 +118,13 @@ export default function TransferDetail() {
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           <Stat label="Files" value={`${t.filesDone} / ${t.filesTotal}`} />
-          <Stat label="Speed" value={t.status === 'running' ? `${formatBytes(t.speed)}/s` : '-'} />
+          <Stat
+            label="Speed"
+            value={t.status === 'running' ? `${formatBytes(t.speed)}/s (${((t.speed * 8) / 1e6).toFixed(1)} Mbps)` : '-'}
+          />
+          <Stat label="Speed limit" value={t.options.maxSpeedMbps ? `${t.options.maxSpeedMbps} Mbps` : 'Unlimited'} />
           <Stat label="ETA" value={t.status === 'running' ? formatEta(t.etaSeconds) : '-'} />
           <Stat label="Errors" value={t.errorsCount} />
         </div>
@@ -129,6 +151,35 @@ export default function TransferDetail() {
           )}
           {(t.status === 'failed' || t.status === 'cancelled') && (
             <button className="btn-primary" disabled={acting} onClick={() => act('retry')}>Retry failed files</button>
+          )}
+          {!finished && !editingSpeed && (
+            <button
+              className="btn-secondary"
+              disabled={acting}
+              onClick={() => {
+                setSpeedInput(t.options.maxSpeedMbps ? String(t.options.maxSpeedMbps) : '');
+                setEditingSpeed(true);
+              }}
+            >
+              Set speed limit
+            </button>
+          )}
+          {editingSpeed && (
+            <form onSubmit={saveSpeed} className="flex flex-wrap items-center gap-2">
+              <input
+                type="number"
+                min="0.1"
+                max="10000"
+                step="0.5"
+                className="input !w-32 !py-1.5 text-sm"
+                placeholder="Unlimited"
+                value={speedInput}
+                onChange={(e) => setSpeedInput(e.target.value)}
+              />
+              <span className="text-xs text-slate-500">Mbps</span>
+              <button type="submit" className="btn-primary !py-1.5 text-xs" disabled={acting}>Apply</button>
+              <button type="button" className="btn-secondary !py-1.5 text-xs" onClick={() => setEditingSpeed(false)}>Cancel</button>
+            </form>
           )}
           {finished && (
             <button className="btn-secondary ml-auto" onClick={remove}>Delete record</button>

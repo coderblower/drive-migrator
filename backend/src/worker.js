@@ -5,6 +5,7 @@ import { config } from './config.js';
 import { q, parseJson, pool } from './db.js';
 import { decrypt } from './crypto.js';
 import { freshAccessToken } from './google.js';
+import { runPhotosTransfer } from './photosWorker.js';
 import { newRedis, QUEUE_NAME, CONTROL_CHANNEL, enqueueTransfer, transferQueue } from './queue.js';
 import { writeConfigFile, buildArgs, safeFolderName, rcloneVersion } from './rclone.js';
 
@@ -58,6 +59,14 @@ async function processTransfer(id) {
 
     const srcRefresh = decrypt(t.src_token);
     const dstRefresh = decrypt(t.dst_token);
+
+    if (options.sourceType === 'photos') {
+      entry.srcRefresh = srcRefresh;
+      entry.dstAccount = { refresh_token_enc: t.dst_token };
+      await runPhotosTransfer({ id, transfer: t, options, entry, setFinal });
+      return;
+    }
+
     const [srcAccess, dstAccess] = await Promise.all([
       freshAccessToken(srcRefresh),
       freshAccessToken(dstRefresh),
@@ -154,6 +163,7 @@ async function processTransfer(id) {
       await setFinal(id, 'cancelled');
     } else if (entry.action === 'requeue') {
       await setFinal(id, 'queued');
+      if (entry.requeueNow) await enqueueTransfer(id);
     } else {
       await setFinal(id, 'failed', lastErrorMsg || result.spawnError || `rclone exited with code ${result.code}`);
     }
@@ -163,10 +173,12 @@ async function processTransfer(id) {
   }
 }
 
-function stopTransfer(id, action) {
+function stopTransfer(id, action, { requeueNow = false } = {}) {
   const entry = running.get(id);
   if (!entry) return;
   entry.action = action;
+  entry.requeueNow = requeueNow;
+  if (entry.abort) entry.abort();
   const child = entry.child;
   if (!child) return;
   child.kill('SIGTERM');
@@ -192,8 +204,17 @@ async function main() {
   await sub.subscribe(CONTROL_CHANNEL);
   sub.on('message', (_channel, message) => {
     try {
-      const { id, action } = JSON.parse(message);
-      if (['pause', 'cancel'].includes(action)) stopTransfer(Number(id), action);
+      const { id, action, maxSpeedMbps } = JSON.parse(message);
+      const tid = Number(id);
+      if (['pause', 'cancel'].includes(action)) stopTransfer(tid, action);
+      if (action === 'reload-speed') {
+        const entry = running.get(tid);
+        if (entry?.setSpeed) {
+          entry.setSpeed(maxSpeedMbps);
+        } else if (entry) {
+          stopTransfer(tid, 'requeue', { requeueNow: true });
+        }
+      }
     } catch {
       /* ignore malformed control message */
     }

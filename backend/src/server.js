@@ -7,6 +7,7 @@ import { HttpError } from './util.js';
 import authRoutes from './routes/auth.js';
 import accountRoutes, { oauthCallback } from './routes/accounts.js';
 import driveRoutes from './routes/drive.js';
+import photosRoutes from './routes/photos.js';
 import transferRoutes from './routes/transfers.js';
 
 const app = express();
@@ -23,6 +24,7 @@ app.get('/api/oauth/google/callback', oauthCallback);
 app.use('/api/auth', authRoutes);
 app.use('/api/accounts', requireAuth, accountRoutes);
 app.use('/api/drive', requireAuth, driveRoutes);
+app.use('/api/photos', requireAuth, photosRoutes);
 app.use('/api/transfers', requireAuth, transferRoutes);
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));

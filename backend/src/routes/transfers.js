@@ -1,11 +1,35 @@
 import { Router } from 'express';
 import { q, parseJson } from '../db.js';
+import { decrypt } from '../crypto.js';
+import { PHOTOS_PICKER_SCOPE, freshAccessToken } from '../google.js';
+import { listSessionMediaItems } from './photos.js';
 import { enqueueTransfer, publishControl } from '../queue.js';
 import { HttpError, ID_RE } from '../util.js';
 
 const router = Router();
 const ACTIVE = ['queued', 'running', 'paused'];
 const MAX_ACTIVE_PER_USER = 10;
+
+function parseMaxSpeed(v) {
+  if (v === null || v === undefined || v === '' || Number(v) === 0) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0.1 || n > 10000) {
+    throw new HttpError(400, 'Max speed must be between 0.1 and 10000 Mbps');
+  }
+  return Math.round(n * 100) / 100;
+}
+
+const publicOptions = (raw) => {
+  const o = parseJson(raw) || {};
+  return {
+    sourceType: o.sourceType || 'drive',
+    createSubfolder: o.createSubfolder !== false,
+    duplicateMode: o.duplicateMode === 'update' ? 'update' : 'skip',
+    convertGoogleDocs: !!o.convertGoogleDocs,
+    maxSpeedMbps: o.maxSpeedMbps || null,
+    photosCount: Array.isArray(o.photosItems) ? o.photosItems.length : undefined,
+  };
+};
 
 const dto = (r) => ({
   id: r.id,
@@ -16,7 +40,7 @@ const dto = (r) => ({
   destEmail: r.dest_email,
   destName: r.dest_folder_name,
   destPath: r.dest_path,
-  options: parseJson(r.options),
+  options: publicOptions(r.options),
   bytesDone: Number(r.bytes_done),
   bytesTotal: Number(r.bytes_total),
   filesDone: r.files_done,
@@ -54,16 +78,28 @@ router.get('/', async (req, res) => {
 
 // POST /api/transfers
 router.post('/', async (req, res) => {
-  const { sourceAccountId, destAccountId, sourceFolder, destFolder, options = {} } = req.body || {};
+  const {
+    sourceType = 'drive',
+    sourceAccountId,
+    destAccountId,
+    sourceFolder,
+    photosSession,
+    destFolder,
+    options = {},
+  } = req.body || {};
   const sid = Number(sourceAccountId);
   const did = Number(destAccountId);
   if (!sid || !did) throw new HttpError(400, 'Source and destination accounts are required');
 
-  const src = parseFolder(sourceFolder, 'Source');
+  const isPhotos = sourceType === 'photos';
   const dst = parseFolder(destFolder, 'Destination');
-  if (sid === did && src.id === dst.id) throw new HttpError(400, 'Source and destination are the same folder');
+  let src;
+  if (!isPhotos) {
+    src = parseFolder(sourceFolder, 'Source');
+    if (sid === did && src.id === dst.id) throw new HttpError(400, 'Source and destination are the same folder');
+  }
 
-  const accounts = await q('SELECT id, email FROM google_accounts WHERE id IN (?,?) AND user_id=?', [
+  const accounts = await q('SELECT id, email, scope, refresh_token_enc FROM google_accounts WHERE id IN (?,?) AND user_id=?', [
     sid,
     did,
     req.user.id,
@@ -80,20 +116,43 @@ router.post('/', async (req, res) => {
     throw new HttpError(429, `You already have ${MAX_ACTIVE_PER_USER} active transfers`);
   }
 
+  const maxSpeedMbps = parseMaxSpeed(options.maxSpeedMbps);
   const opts = {
+    sourceType: isPhotos ? 'photos' : 'drive',
     createSubfolder: options.createSubfolder !== false,
     duplicateMode: options.duplicateMode === 'update' ? 'update' : 'skip',
-    convertGoogleDocs: !!options.convertGoogleDocs,
+    convertGoogleDocs: isPhotos ? false : !!options.convertGoogleDocs,
+    maxSpeedMbps,
   };
+
+  if (isPhotos) {
+    if (!photosSession?.sessionId) throw new HttpError(400, 'Please select photos from Google Photos first');
+    if (!(srcAcc.scope || '').split(' ').includes(PHOTOS_PICKER_SCOPE)) {
+      throw new HttpError(403, 'Source account does not have Google Photos permission. Reconnect it on the Accounts page.');
+    }
+    const { accessToken } = await freshAccessToken(decrypt(srcAcc.refresh_token_enc));
+    const items = await listSessionMediaItems(String(photosSession.sessionId), accessToken);
+    if (items.length === 0) throw new HttpError(400, 'No photos or videos were selected');
+    const folderName = String(photosSession.folderName || '').trim().slice(0, 255) || 'Google Photos Backup';
+    src = {
+      id: 'photos-picker',
+      name: folderName,
+      path: `Google Photos (${items.length} item${items.length === 1 ? '' : 's'})`,
+      driveId: null,
+    };
+    opts.photosSessionId = String(photosSession.sessionId);
+    opts.photosItems = items;
+  }
 
   const result = await q(
     `INSERT INTO transfers
       (user_id, source_account_id, source_email, source_folder_id, source_folder_name, source_path, source_drive_id,
-       dest_account_id, dest_email, dest_folder_id, dest_folder_name, dest_path, dest_drive_id, options)
-     VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?, ?)`,
+       dest_account_id, dest_email, dest_folder_id, dest_folder_name, dest_path, dest_drive_id, options, files_total)
+     VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?, ?, ?)`,
     [
       req.user.id, sid, srcAcc.email, src.id, src.name, src.path, src.driveId,
       did, dstAcc.email, dst.id, dst.name, dst.path, dst.driveId, JSON.stringify(opts),
+      isPhotos ? opts.photosItems.length : 0,
     ],
   );
   await enqueueTransfer(result.insertId);
@@ -157,6 +216,20 @@ router.post('/:id/retry', async (req, res) => {
   await q("UPDATE transfers SET status='queued', finished_at=NULL, last_error=NULL, errors_count=0 WHERE id=? AND status IN ('failed','cancelled')", [t.id]);
   await enqueueTransfer(t.id);
   res.json({ ok: true });
+});
+
+// PATCH /api/transfers/:id/speed  (update bandwidth limit in Mbps)
+router.patch('/:id/speed', async (req, res) => {
+  const t = await getOwned(req);
+  if (!ACTIVE.includes(t.status)) throw new HttpError(409, `Cannot change speed on a ${t.status} transfer`);
+  const maxSpeedMbps = parseMaxSpeed(req.body?.maxSpeedMbps);
+  const opts = parseJson(t.options) || {};
+  opts.maxSpeedMbps = maxSpeedMbps;
+  await q('UPDATE transfers SET options=? WHERE id=?', [JSON.stringify(opts), t.id]);
+  if (t.status === 'running') {
+    await publishControl(t.id, 'reload-speed', { maxSpeedMbps });
+  }
+  res.json({ ok: true, maxSpeedMbps });
 });
 
 // DELETE /api/transfers/:id  (history cleanup, finished transfers only)

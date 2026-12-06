@@ -4,14 +4,14 @@ import { q } from '../db.js';
 import { config } from '../config.js';
 import { encrypt, decrypt } from '../crypto.js';
 import { HttpError } from '../util.js';
-import { DRIVE_SCOPE, buildAuthUrl, newOAuthClient, revokeToken } from '../google.js';
+import { DRIVE_SCOPE, PHOTOS_PICKER_SCOPE, buildAuthUrl, newOAuthClient, revokeToken } from '../google.js';
 
 const router = Router();
 
 // GET /api/accounts - connected Google accounts of the current user
 router.get('/', async (req, res) => {
   const rows = await q(
-    'SELECT id, email, name, picture, created_at FROM google_accounts WHERE user_id=? ORDER BY id',
+    'SELECT id, email, name, picture, scope, created_at FROM google_accounts WHERE user_id=? ORDER BY id',
     [req.user.id],
   );
   res.json({
@@ -20,6 +20,7 @@ router.get('/', async (req, res) => {
       email: r.email,
       name: r.name,
       picture: r.picture,
+      hasPhotosScope: (r.scope || '').split(' ').includes(PHOTOS_PICKER_SCOPE),
       createdAt: r.created_at,
     })),
   });

@@ -46,6 +46,14 @@ export function writeConfigFile(transferId, src, dst, { convertGoogleDocs }) {
 
 export const safeFolderName = (name) => String(name).replace(/[/\\]/g, '_').trim() || 'Migrated';
 
+// rclone --bwlimit expects Bytes/s (M = MiB/s, k = KiB/s); convert user Mbps (megabits/sec) -> Bytes/s.
+export function mbpsToBwLimit(mbps) {
+  const n = Number(mbps);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (n >= 1) return `${(n / 8).toFixed(2)}M`;
+  return `${Math.max(1, Math.round(n * 125))}k`;
+}
+
 export function buildArgs({ cfgFile, subPath, options }) {
   const args = [
     'copy',
@@ -65,6 +73,8 @@ export function buildArgs({ cfgFile, subPath, options }) {
     '--low-level-retries', '10',
   ];
   if (options.duplicateMode === 'skip') args.push('--ignore-existing');
+  const bw = mbpsToBwLimit(options.maxSpeedMbps);
+  if (bw) args.push('--bwlimit', bw);
   return args;
 }
 

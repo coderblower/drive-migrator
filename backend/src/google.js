@@ -5,7 +5,8 @@ import { decrypt } from './crypto.js';
 import { HttpError } from './util.js';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
-export const SCOPES = ['openid', 'email', 'profile', DRIVE_SCOPE];
+export const PHOTOS_PICKER_SCOPE = 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly';
+export const SCOPES = ['openid', 'email', 'profile', DRIVE_SCOPE, PHOTOS_PICKER_SCOPE];
 
 export function newOAuthClient() {
   const { clientId, clientSecret } = config.google;

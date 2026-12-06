@@ -17,6 +17,6 @@ export const transferQueue = new Queue(QUEUE_NAME, {
 
 export const enqueueTransfer = (transferId) => transferQueue.add('copy', { transferId });
 
-// Tell the worker process to pause / cancel a running transfer
-export const publishControl = (id, action) =>
-  connection.publish(CONTROL_CHANNEL, JSON.stringify({ id, action }));
+// Tell the worker process to pause / cancel / reload-speed for a running transfer
+export const publishControl = (id, action, extra = {}) =>
+  connection.publish(CONTROL_CHANNEL, JSON.stringify({ id, action, ...extra }));
