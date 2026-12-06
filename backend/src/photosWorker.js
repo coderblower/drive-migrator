@@ -3,6 +3,7 @@ import { q } from './db.js';
 import { driveClientFor, freshAccessToken } from './google.js';
 import { listSessionMediaItems } from './routes/photos.js';
 import { safeFolderName } from './rclone.js';
+import { setLiveStatus, clearLiveStatus } from './queue.js';
 
 const MAX_LOGS_PER_RUN = 500;
 const MAX_ATTEMPTS = 4; // per file, per run
@@ -179,6 +180,13 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
   let lastWrite = 0;
   const activeThrottles = new Set();
   const activeControllers = new Set();
+  const activeSlots = new Map();
+
+  const allocSlot = () => {
+    let n = 1;
+    while (activeSlots.has(n)) n += 1;
+    return n;
+  };
 
   const syncThrottles = () => {
     const m = Number(options.maxSpeedMbps);
@@ -209,12 +217,48 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
     const avgBytesPerFile = filesDone > 0 ? bytesDone / filesDone : 0;
     const eta = speed > 0 && avgBytesPerFile > 0 ? Math.round((remainingFiles * avgBytesPerFile) / speed) : null;
 
-    await q(
-      `UPDATE transfers
-          SET bytes_done=?, bytes_total=?, files_done=?, files_total=?, speed=?, eta_seconds=?, errors_count=?
-        WHERE id=? AND status='running'`,
-      [bytesDone, bytesDone, filesDone, items.length, speed, eta, errorsCount, id],
-    );
+    const upcoming = [];
+    let remaining = 0;
+    for (let i = nextIdx; i < items.length; i += 1) {
+      if (!items[i].done) {
+        remaining += 1;
+        if (upcoming.length < 15) upcoming.push(items[i].filename);
+      }
+    }
+    const threads = [...activeSlots.values()]
+      .sort((a, b) => a.slot - b.slot)
+      .map((s) => {
+        const sec = Math.max(0.5, (now - s.startedAt) / 1000);
+        return {
+          slot: s.slot,
+          filename: s.filename,
+          bytes: s.bytes,
+          totalBytes: s.totalBytes,
+          percent: s.totalBytes > 0 ? Math.min(100, Math.round((s.bytes / s.totalBytes) * 100)) : null,
+          speed: s.bytes / sec,
+          stage: s.stage,
+        };
+      });
+
+    await Promise.all([
+      q(
+        `UPDATE transfers
+            SET bytes_done=?, bytes_total=?, files_done=?, files_total=?, speed=?, eta_seconds=?, errors_count=?
+          WHERE id=? AND status='running'`,
+        [bytesDone, bytesDone, filesDone, items.length, speed, eta, errorsCount, id],
+      ),
+      setLiveStatus(id, {
+        threads,
+        queue: {
+          total: items.length,
+          done: filesDone,
+          active: activeSlots.size,
+          failed: errorsCount,
+          remaining,
+          upcoming,
+        },
+      }),
+    ]);
   };
 
   const logError = async (msg) => {
@@ -294,14 +338,27 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
 
     const ac = new AbortController();
     activeControllers.add(ac);
+    const slotNum = allocSlot();
+    const slotState = {
+      slot: slotNum,
+      filename: item.filename,
+      bytes: 0,
+      totalBytes: 0,
+      stage: 'connecting',
+      startedAt: Date.now(),
+    };
+    activeSlots.set(slotNum, slotState);
     let itemBytes = 0;
     let throttle = null;
 
     try {
       const resp = await openDownload(item, ac.signal);
+      slotState.totalBytes = Number(resp.headers.get('content-length')) || 0;
+      slotState.stage = 'transferring';
 
       throttle = new ThrottleStream(null, (len) => {
         itemBytes += len;
+        slotState.bytes += len;
         bytesDone += len;
         windowBytes += len;
         writeProgress().catch(() => {});
@@ -340,6 +397,7 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
       await logError(err?.message || `Failed to copy ${item.filename}`);
       await writeProgress(true);
     } finally {
+      activeSlots.delete(slotNum);
       if (throttle) {
         activeThrottles.delete(throttle);
         syncThrottles();
@@ -392,6 +450,7 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
 
   await q('UPDATE transfers SET options=? WHERE id=?', [JSON.stringify(options), id]).catch(() => {});
   await writeProgress(true).catch(() => {});
+  await clearLiveStatus(id);
 
   if (entry.action === 'pause') {
     await setFinal(id, 'paused');

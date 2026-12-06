@@ -6,7 +6,7 @@ import { q, parseJson, pool } from './db.js';
 import { decrypt } from './crypto.js';
 import { freshAccessToken } from './google.js';
 import { runPhotosTransfer } from './photosWorker.js';
-import { newRedis, QUEUE_NAME, CONTROL_CHANNEL, enqueueTransfer, transferQueue } from './queue.js';
+import { newRedis, QUEUE_NAME, CONTROL_CHANNEL, enqueueTransfer, transferQueue, setLiveStatus, clearLiveStatus } from './queue.js';
 import { writeConfigFile, buildArgs, safeFolderName, rcloneVersion } from './rclone.js';
 
 // transferId -> { child, action }  (action: 'pause' | 'cancel' | 'requeue' | null)
@@ -90,21 +90,47 @@ async function processTransfer(id) {
     const writeProgress = async () => {
       if (!lastStats) return;
       const s = lastStats;
-      await q(
-        `UPDATE transfers
-            SET bytes_done=?, bytes_total=?, files_done=?, files_total=?, speed=?, eta_seconds=?, errors_count=?
-          WHERE id=? AND status='running'`,
-        [
-          base.bytes + (s.bytes || 0),
-          base.bytes + (s.totalBytes || 0),
-          base.files + (s.transfers || 0),
-          base.files + (s.totalTransfers || 0),
-          s.speed || 0,
-          Number.isFinite(s.eta) && s.eta !== null ? Math.round(s.eta) : null,
-          Math.max(errorLines, s.errors || 0),
-          id,
-        ],
-      );
+      const transferring = Array.isArray(s.transferring) ? s.transferring : [];
+      const total = base.files + (s.totalTransfers || 0);
+      const done = base.files + (s.transfers || 0);
+      const active = transferring.length;
+      const failed = Math.max(errorLines, s.errors || 0);
+      await Promise.all([
+        q(
+          `UPDATE transfers
+              SET bytes_done=?, bytes_total=?, files_done=?, files_total=?, speed=?, eta_seconds=?, errors_count=?
+            WHERE id=? AND status='running'`,
+          [
+            base.bytes + (s.bytes || 0),
+            base.bytes + (s.totalBytes || 0),
+            done,
+            total,
+            s.speed || 0,
+            Number.isFinite(s.eta) && s.eta !== null ? Math.round(s.eta) : null,
+            failed,
+            id,
+          ],
+        ),
+        setLiveStatus(id, {
+          threads: transferring.map((tr, i) => ({
+            slot: i + 1,
+            filename: tr.name,
+            bytes: tr.bytes || 0,
+            totalBytes: tr.size || 0,
+            percent: Number.isFinite(tr.percentage) ? tr.percentage : null,
+            speed: tr.speed || 0,
+            stage: 'transferring',
+          })),
+          queue: {
+            total,
+            done,
+            active,
+            failed,
+            remaining: Math.max(0, total - done - active),
+            upcoming: [],
+          },
+        }),
+      ]);
     };
 
     const onLine = (line) => {
@@ -169,6 +195,7 @@ async function processTransfer(id) {
     }
   } finally {
     running.delete(id);
+    await clearLiveStatus(id);
     if (cfgFile) fs.rmSync(cfgFile, { force: true }); // tokens must not stay on disk
   }
 }

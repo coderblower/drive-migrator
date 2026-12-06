@@ -3,7 +3,7 @@ import { q, parseJson } from '../db.js';
 import { decrypt } from '../crypto.js';
 import { PHOTOS_PICKER_SCOPE, freshAccessToken } from '../google.js';
 import { listSessionMediaItems } from './photos.js';
-import { enqueueTransfer, publishControl } from '../queue.js';
+import { enqueueTransfer, publishControl, getLiveStatus } from '../queue.js';
 import { HttpError, ID_RE } from '../util.js';
 
 const router = Router();
@@ -185,16 +185,20 @@ router.post('/', async (req, res) => {
   res.status(201).json({ transfer: dto(row) });
 });
 
-// GET /api/transfers/:id  (with recent error log)
+// GET /api/transfers/:id  (with recent error log + live thread/queue status)
 router.get('/:id', async (req, res) => {
   const t = await getOwned(req);
-  const logs = await q(
-    'SELECT id, level, message, created_at FROM transfer_logs WHERE transfer_id=? ORDER BY id DESC LIMIT 200',
-    [t.id],
-  );
+  const [logs, live] = await Promise.all([
+    q(
+      'SELECT id, level, message, created_at FROM transfer_logs WHERE transfer_id=? ORDER BY id DESC LIMIT 200',
+      [t.id],
+    ),
+    t.status === 'running' ? getLiveStatus(t.id) : Promise.resolve(null),
+  ]);
   res.json({
     transfer: dto(t),
     logs: logs.map((l) => ({ id: l.id, level: l.level, message: l.message, createdAt: l.created_at })),
+    live,
   });
 });
 

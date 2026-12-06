@@ -92,7 +92,7 @@ export default function TransferDetail() {
   }
 
   if (!data) return <div className="text-slate-500">{error || 'Loading...'}</div>;
-  const { transfer: t, logs } = data;
+  const { transfer: t, logs, live } = data;
   const isPhotos = t.options.sourceType === 'photos';
   // Photos: total bytes are unknown up front, so progress is measured in files
   const progDone = isPhotos ? t.filesDone : t.bytesDone;
@@ -227,6 +227,104 @@ export default function TransferDetail() {
             )}
           </div>
         </div>
+
+        {t.status === 'running' && live && (
+          <div className="card space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold text-slate-900">Active threads &amp; Queue</h2>
+              {live.queue && (
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <span className="rounded-full bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700">
+                    Running: {live.queue.active}
+                  </span>
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
+                    In queue: {live.queue.remaining}
+                  </span>
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-medium text-emerald-700">
+                    Done: {live.queue.done} / {live.queue.total}
+                  </span>
+                  {live.queue.failed > 0 && (
+                    <span className="rounded-full bg-red-50 px-2.5 py-1 font-medium text-red-700">
+                      Failed: {live.queue.failed}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {live.threads?.length > 0 ? (
+              <div className="space-y-2.5">
+                {live.threads.map((th) => {
+                  const hasTotal = th.totalBytes > 0;
+                  const thPct = th.percent !== null && th.percent !== undefined
+                    ? th.percent
+                    : hasTotal
+                      ? Math.min(100, Math.round((th.bytes / th.totalBytes) * 100))
+                      : null;
+                  return (
+                    <div key={th.slot} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-0.5 font-semibold text-white">
+                            #{th.slot}
+                          </span>
+                          <span className="truncate font-medium text-slate-800" title={th.filename}>
+                            {th.filename}
+                          </span>
+                          <span className="shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600">
+                            {th.stage}
+                          </span>
+                        </div>
+                        <div className="shrink-0 font-mono text-slate-600">
+                          {formatBytes(th.bytes)}
+                          {hasTotal ? ` / ${formatBytes(th.totalBytes)}` : ''}
+                          {thPct !== null ? ` (${thPct}%)` : ''}
+                          {th.speed > 0 ? ` · ${formatBytes(th.speed)}/s` : ''}
+                        </div>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        {thPct !== null ? (
+                          <div
+                            className="h-full rounded-full bg-indigo-600 transition-all duration-500"
+                            style={{ width: `${thPct}%` }}
+                          />
+                        ) : (
+                          <div className="h-full w-1/3 animate-pulse rounded-full bg-indigo-500" />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">Waiting for active threads...</p>
+            )}
+
+            {live.queue?.upcoming?.length > 0 && (
+              <div className="border-t border-slate-100 pt-3">
+                <div className="mb-1.5 text-xs font-medium text-slate-500">
+                  Up next in queue ({live.queue.remaining} remaining)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {live.queue.upcoming.map((name, i) => (
+                    <span
+                      key={`${name}-${i}`}
+                      className="max-w-[220px] truncate rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600"
+                      title={name}
+                    >
+                      {name}
+                    </span>
+                  ))}
+                  {live.queue.remaining > live.queue.upcoming.length && (
+                    <span className="px-1.5 py-0.5 text-[11px] text-slate-400">
+                      +{live.queue.remaining - live.queue.upcoming.length} more
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="card">
           <h2 className="font-semibold text-slate-900">Error log</h2>

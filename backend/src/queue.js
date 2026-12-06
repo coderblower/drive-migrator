@@ -20,3 +20,20 @@ export const enqueueTransfer = (transferId) => transferQueue.add('copy', { trans
 // Tell the worker process to pause / cancel / reload-speed for a running transfer
 export const publishControl = (id, action, extra = {}) =>
   connection.publish(CONTROL_CHANNEL, JSON.stringify({ id, action, ...extra }));
+
+const liveKey = (id) => `transfer:${id}:live`;
+
+export const setLiveStatus = (id, data) =>
+  connection.set(liveKey(id), JSON.stringify(data), 'EX', 15).catch(() => {});
+
+export const clearLiveStatus = (id) =>
+  connection.del(liveKey(id)).catch(() => {});
+
+export const getLiveStatus = async (id) => {
+  try {
+    const raw = await connection.get(liveKey(id));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
