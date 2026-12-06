@@ -85,7 +85,7 @@ export default function Transfers() {
                     Resume
                   </button>
                 )}
-                {(t.status === 'failed' || t.status === 'cancelled') && (
+                {t.retryable && (
                   <button
                     className="btn-primary !px-2.5 !py-1 text-xs"
                     disabled={busyId === t.id}
@@ -97,12 +97,21 @@ export default function Transfers() {
                 <StatusBadge status={t.status} />
               </div>
             </div>
-            <ProgressBar done={t.bytesDone} total={t.bytesTotal} status={t.status} />
+            <ProgressBar
+              done={t.options?.sourceType === 'photos' ? t.filesDone : t.bytesDone}
+              total={t.options?.sourceType === 'photos' ? t.filesTotal : t.bytesTotal}
+              status={t.status}
+              partial={t.retryable && t.status === 'completed'}
+            />
             <div className="flex justify-between text-xs text-slate-500">
               <span>
                 {formatBytes(t.bytesDone)} / {formatBytes(t.bytesTotal)} · {t.filesDone}/{t.filesTotal} files
               </span>
-              <span>{t.status === 'completed' ? '100%' : `${percent(t.bytesDone, t.bytesTotal)}%`}</span>
+              <span>
+                {t.status === 'completed' && !t.retryable
+                  ? '100%'
+                  : `${t.options?.sourceType === 'photos' ? percent(t.filesDone, t.filesTotal) : percent(t.bytesDone, t.bytesTotal)}%`}
+              </span>
             </div>
           </Link>
         ))}

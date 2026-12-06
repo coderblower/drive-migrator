@@ -79,7 +79,11 @@ export default function TransferDetail() {
 
   if (!data) return <div className="text-slate-500">{error || 'Loading...'}</div>;
   const { transfer: t, logs } = data;
-  const pct = t.status === 'completed' ? 100 : percent(t.bytesDone, t.bytesTotal);
+  const isPhotos = t.options.sourceType === 'photos';
+  // Photos: total bytes are unknown up front, so progress is measured in files
+  const progDone = isPhotos ? t.filesDone : t.bytesDone;
+  const progTotal = isPhotos ? t.filesTotal : t.bytesTotal;
+  const pct = t.status === 'completed' && !t.retryable ? 100 : percent(progDone, progTotal);
   const finished = ['completed', 'failed', 'cancelled'].includes(t.status);
 
   return (
@@ -110,9 +114,9 @@ export default function TransferDetail() {
         <div>
           <div className="mb-1 flex justify-between text-sm">
             <span className="font-medium">{pct}%</span>
-            <span className="text-slate-500">{formatBytes(t.bytesDone)} of {formatBytes(t.bytesTotal)}</span>
+            <span className="text-slate-500">{isPhotos ? `${t.filesDone} of ${t.filesTotal} files · ${formatBytes(t.bytesDone)}` : `${formatBytes(t.bytesDone)} of ${formatBytes(t.bytesTotal)}`}</span>
           </div>
-          <ProgressBar done={t.bytesDone} total={t.bytesTotal} status={t.status} />
+          <ProgressBar done={progDone} total={progTotal} status={t.status} partial={t.retryable && t.status === 'completed'} />
           {t.status === 'running' && (
             <p className="mt-1 text-xs text-slate-400">The total grows while Google Drive is still being scanned.</p>
           )}
@@ -135,8 +139,8 @@ export default function TransferDetail() {
             <span>Finished: {formatDate(t.finishedAt)}</span>
           </div>
 
-          {t.status === 'failed' && t.lastError && (
-            <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{t.lastError}</div>
+          {t.lastError && (t.status === 'failed' || t.retryable) && (
+            <div className={`rounded-md p-3 text-sm ${t.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>{t.lastError}</div>
           )}
 
           <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
@@ -149,7 +153,7 @@ export default function TransferDetail() {
             {['running', 'queued', 'paused'].includes(t.status) && (
               <button className="btn-danger" disabled={acting} onClick={() => act('cancel')}>Cancel</button>
             )}
-            {(t.status === 'failed' || t.status === 'cancelled') && (
+            {t.retryable && (
               <button className="btn-primary" disabled={acting} onClick={() => act('retry')}>Retry failed files</button>
             )}
             {!finished && !editingSpeed && (

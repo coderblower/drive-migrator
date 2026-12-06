@@ -31,8 +31,17 @@ const publicOptions = (raw) => {
   };
 };
 
+// Failed/cancelled transfers can always be retried. A Google Photos transfer that "completed" with some
+// files missing (e.g. expired download links) can be retried too: only the missing files are copied again.
+const isRetryable = (r) => {
+  if (['failed', 'cancelled'].includes(r.status)) return true;
+  const o = parseJson(r.options) || {};
+  return r.status === 'completed' && o.sourceType === 'photos' && Number(r.files_done) < Number(r.files_total);
+};
+
 const dto = (r) => ({
   id: r.id,
+  retryable: isRetryable(r),
   status: r.status,
   sourceEmail: r.source_email,
   sourceName: r.source_folder_name,
@@ -209,11 +218,16 @@ router.post('/:id/resume', async (req, res) => {
   res.json({ ok: true });
 });
 
-// POST /api/transfers/:id/retry  (failed/cancelled -> queued). Files already copied are skipped.
+// POST /api/transfers/:id/retry  (failed/cancelled, or a Photos transfer that finished with missing files -> queued).
+// Files already copied are skipped; only the failed/missing ones are transferred again.
 router.post('/:id/retry', async (req, res) => {
   const t = await getOwned(req);
-  if (!['failed', 'cancelled'].includes(t.status)) throw new HttpError(409, 'Only failed or cancelled transfers can be retried');
-  await q("UPDATE transfers SET status='queued', finished_at=NULL, last_error=NULL, errors_count=0 WHERE id=? AND status IN ('failed','cancelled')", [t.id]);
+  if (!isRetryable(t)) throw new HttpError(409, 'Nothing to retry for this transfer');
+  const r = await q(
+    "UPDATE transfers SET status='queued', finished_at=NULL, last_error=NULL, errors_count=0 WHERE id=? AND status=?",
+    [t.id, t.status],
+  );
+  if (r.affectedRows === 0) throw new HttpError(409, 'Transfer state changed, please refresh');
   await enqueueTransfer(t.id);
   res.json({ ok: true });
 });

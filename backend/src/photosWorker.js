@@ -5,6 +5,9 @@ import { listSessionMediaItems } from './routes/photos.js';
 import { safeFolderName } from './rclone.js';
 
 const MAX_LOGS_PER_RUN = 500;
+const MAX_ATTEMPTS = 4; // per file, per run
+const URL_MAX_AGE_MS = 40 * 60 * 1000; // Picker baseUrls live only 60 min; refresh well before that
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class ThrottleStream extends Transform {
   constructor(mbps, onChunk) {
@@ -107,18 +110,32 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
     return;
   }
 
-  // Try refreshing baseUrls from the Picker session if it hasn't expired
-  if (options.photosSessionId) {
+  // Picker baseUrls are valid for 60 minutes only, so they must be re-fetched from the Picker session
+  // at the start of every run and again whenever they get old (or Google answers 403 for a file).
+  let urlsFetchedAt = 0;
+  let sessionDead = !options.photosSessionId;
+  const refreshBaseUrls = async () => {
+    if (sessionDead) return false;
     try {
       const freshItems = await listSessionMediaItems(options.photosSessionId, srcAccess.accessToken);
       const byId = new Map(freshItems.map((m) => [m.id, m.baseUrl]));
       for (const item of items) {
         if (byId.has(item.id)) item.baseUrl = byId.get(item.id);
       }
-    } catch {
-      // Session may have expired; fall back to stored baseUrls
+      urlsFetchedAt = Date.now();
+      return true;
+    } catch (err) {
+      // Picker session expired / deleted: nothing more we can do for this run
+      sessionDead = true;
+      await q('INSERT INTO transfer_logs (transfer_id, level, message) VALUES (?,?,?)', [
+        id,
+        'error',
+        `Could not refresh Google Photos links (${String(err?.message || err).slice(0, 300)}). If files keep failing, create a new transfer and pick the missing photos again.`,
+      ]).catch(() => {});
+      return false;
     }
-  }
+  };
+  await refreshBaseUrls();
 
   let targetFolderId = t.dest_folder_id === 'root' && t.dest_drive_id ? t.dest_drive_id : t.dest_folder_id;
   if (options.createSubfolder) {
@@ -129,7 +146,7 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
 
   let bytesDone = Number(t.bytes_done) || 0;
   let filesDone = items.filter((i) => i.done).length;
-  let errorsCount = Number(t.errors_count) || 0;
+  let errorsCount = 0; // counted per run: every run retries all files that are not done yet
   let lastErrorMsg = null;
   let logged = 0;
 
@@ -175,10 +192,54 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
     }
   };
 
+  // Download one item. Handles the errors that are NOT permanent:
+  //  401 -> OAuth access token expired: get a new one
+  //  403/404/410 -> baseUrl expired (60 min): re-list the Picker session for fresh URLs
+  //  429/5xx/network -> back off and try again
+  async function openDownload(item, signal) {
+    let lastErr;
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      if (signal.aborted || entry.action) throw new Error('aborted');
+      if (Date.now() - urlsFetchedAt > URL_MAX_AGE_MS) await refreshBaseUrls();
+      try {
+        const suffix = item.type === 'VIDEO' ? '=dv' : '=d';
+        const resp = await fetch(`${item.baseUrl}${suffix}`, {
+          headers: { Authorization: `Bearer ${srcAccess.accessToken}` },
+          signal,
+        });
+        if (resp.ok && resp.body) return resp;
+
+        const status = resp.status;
+        await resp.body?.cancel().catch(() => {});
+        lastErr = new Error(`${item.filename}: Google Photos download failed (HTTP ${status})`);
+        if (status === 401) {
+          srcAccess = await freshAccessToken(srcRefresh);
+          tokenFetchedAt = Date.now();
+        } else if (status === 403 || status === 404 || status === 410) {
+          // Do not hammer the session endpoint: refresh at most once every 20s.
+          // If the URLs are already fresh (or the session is gone) and Google still says 403, this file is
+          // really not downloadable right now: give up on it for this run (a later "Retry failed files" tries again).
+          if (Date.now() - urlsFetchedAt > 20 * 1000 && (await refreshBaseUrls())) continue;
+          break;
+        } else if (status === 429 || status >= 500) {
+          await sleep(2000 * 2 ** (attempt - 1));
+        } else {
+          break; // other 4xx: permanent
+        }
+      } catch (err) {
+        if (signal.aborted || entry.action) throw err;
+        lastErr = err;
+        await sleep(1500 * attempt);
+      }
+    }
+    throw lastErr || new Error(`${item.filename}: Google Photos download failed`);
+  }
+
   for (let idx = 0; idx < items.length; idx += 1) {
     if (entry.action) break;
     const item = items[idx];
     if (item.done) continue;
+    item.failed = false;
 
     // Refresh OAuth access token every 45 minutes for long backups
     if (Date.now() - tokenFetchedAt > 45 * 60 * 1000) {
@@ -196,18 +257,13 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
 
     const ac = new AbortController();
     entry.abort = () => ac.abort();
+    let itemBytes = 0;
 
     try {
-      const suffix = item.type === 'VIDEO' ? '=dv' : '=d';
-      const resp = await fetch(`${item.baseUrl}${suffix}`, {
-        headers: { Authorization: `Bearer ${srcAccess.accessToken}` },
-        signal: ac.signal,
-      });
-      if (!resp.ok || !resp.body) {
-        throw new Error(`${item.filename}: Google Photos download failed (HTTP ${resp.status})`);
-      }
+      const resp = await openDownload(item, ac.signal);
 
       const throttle = new ThrottleStream(options.maxSpeedMbps, (len) => {
+        itemBytes += len;
         bytesDone += len;
         windowBytes += len;
         writeProgress().catch(() => {});
@@ -235,12 +291,15 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
       }
 
       item.done = true;
+      delete item.failed;
       filesDone += 1;
       activeThrottle = null;
       await writeProgress(true);
     } catch (err) {
       activeThrottle = null;
+      bytesDone -= itemBytes; // this file did not make it, do not count its bytes
       if (entry.action || ac.signal.aborted) break;
+      item.failed = true;
       await logError(err?.message || `Failed to copy ${item.filename}`);
       await writeProgress(true);
     } finally {
@@ -264,6 +323,13 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
     await setFinal(id, 'queued');
   } else if (filesDone === 0 && errorsCount > 0) {
     await setFinal(id, 'failed', lastErrorMsg || 'All Google Photos items failed to transfer.');
+  } else if (errorsCount > 0) {
+    // Partial success: finished, but some files still need a retry (button: "Retry failed files")
+    await setFinal(
+      id,
+      'completed',
+      `${errorsCount} file(s) failed. Press "Retry failed files" - files that were already copied are skipped.`,
+    );
   } else {
     await setFinal(id, 'completed');
   }
