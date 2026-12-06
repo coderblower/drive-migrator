@@ -9,6 +9,18 @@ import { HttpError, ID_RE } from '../util.js';
 const router = Router();
 const ACTIVE = ['queued', 'running', 'paused'];
 const MAX_ACTIVE_PER_USER = 10;
+const DEFAULT_THREADS = 4;
+const MIN_THREADS = 1;
+const MAX_THREADS = 20;
+
+function parseThreads(v) {
+  if (v === null || v === undefined || v === '') return DEFAULT_THREADS;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < MIN_THREADS || n > MAX_THREADS) {
+    throw new HttpError(400, `Threads must be a whole number between ${MIN_THREADS} and ${MAX_THREADS}`);
+  }
+  return n;
+}
 
 function parseMaxSpeed(v) {
   if (v === null || v === undefined || v === '' || Number(v) === 0) return null;
@@ -27,6 +39,7 @@ const publicOptions = (raw) => {
     duplicateMode: o.duplicateMode === 'update' ? 'update' : 'skip',
     convertGoogleDocs: !!o.convertGoogleDocs,
     maxSpeedMbps: o.maxSpeedMbps || null,
+    threads: o.threads || DEFAULT_THREADS,
     photosCount: Array.isArray(o.photosItems) ? o.photosItems.length : undefined,
   };
 };
@@ -126,12 +139,14 @@ router.post('/', async (req, res) => {
   }
 
   const maxSpeedMbps = parseMaxSpeed(options.maxSpeedMbps);
+  const threads = parseThreads(options.threads);
   const opts = {
     sourceType: isPhotos ? 'photos' : 'drive',
     createSubfolder: options.createSubfolder !== false,
     duplicateMode: options.duplicateMode === 'update' ? 'update' : 'skip',
     convertGoogleDocs: isPhotos ? false : !!options.convertGoogleDocs,
     maxSpeedMbps,
+    threads,
   };
 
   if (isPhotos) {
@@ -244,6 +259,19 @@ router.patch('/:id/speed', async (req, res) => {
     await publishControl(t.id, 'reload-speed', { maxSpeedMbps });
   }
   res.json({ ok: true, maxSpeedMbps });
+});
+
+// PATCH /api/transfers/:id/threads  (update parallel upload thread count)
+router.patch('/:id/threads', async (req, res) => {
+  const t = await getOwned(req);
+  const threads = parseThreads(req.body?.threads);
+  const opts = parseJson(t.options) || {};
+  opts.threads = threads;
+  await q('UPDATE transfers SET options=? WHERE id=?', [JSON.stringify(opts), t.id]);
+  if (t.status === 'running') {
+    await publishControl(t.id, 'reload-threads', { threads });
+  }
+  res.json({ ok: true, threads });
 });
 
 // DELETE /api/transfers/:id  (history cleanup, finished transfers only)

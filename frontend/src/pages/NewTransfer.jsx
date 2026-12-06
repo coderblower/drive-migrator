@@ -146,6 +146,7 @@ import FolderBrowser from '../components/FolderBrowser.jsx';
       duplicateMode: 'skip',
       convertGoogleDocs: false,
       maxSpeedMbps: '',
+      threads: 4,
     });
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -351,6 +352,34 @@ import FolderBrowser from '../components/FolderBrowser.jsx';
                       </span>
             </label>
           )}
+
+            <div>
+              <label className="block text-xs font-medium text-slate-500">
+                Parallel upload threads (1–20)
+              </label>
+              <div className="mt-1 flex items-center gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary !px-3 !py-1.5 text-base font-semibold"
+                  disabled={options.threads <= 1}
+                  onClick={() => setOptions((o) => ({ ...o, threads: Math.max(1, o.threads - 1) }))}
+                >
+                  −
+                </button>
+                <span className="min-w-[2.5rem] text-center text-sm font-semibold text-slate-800">
+                  {options.threads}
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary !px-3 !py-1.5 text-base font-semibold"
+                  disabled={options.threads >= 20}
+                  onClick={() => setOptions((o) => ({ ...o, threads: Math.min(20, o.threads + 1) }))}
+                >
+                  +
+                </button>
+                <span className="text-xs text-slate-400">files uploaded at once</span>
+              </div>
+            </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-500">

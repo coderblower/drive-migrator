@@ -55,6 +55,7 @@ export function mbpsToBwLimit(mbps) {
 }
 
 export function buildArgs({ cfgFile, subPath, options }) {
+  const transfers = Math.max(1, Math.min(20, Number(options.threads) || config.rclone.transfers));
   const args = [
     'copy',
     'src:',
@@ -63,7 +64,7 @@ export function buildArgs({ cfgFile, subPath, options }) {
     '--use-json-log',
     '--stats', '2s',
     '--stats-log-level', 'NOTICE',
-    '--transfers', String(config.rclone.transfers),
+    '--transfers', String(transfers),
     '--checkers', String(config.rclone.checkers),
     '--drive-chunk-size', config.rclone.chunkSize,
     '--drive-stop-on-upload-limit', // Google's 750 GB/day limit: stop instead of retrying for hours

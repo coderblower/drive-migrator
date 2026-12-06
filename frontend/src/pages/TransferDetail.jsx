@@ -67,6 +67,20 @@ export default function TransferDetail() {
     }
   }
 
+  async function changeThreads(next) {
+    const clamped = Math.max(1, Math.min(20, next));
+    setActing(true);
+    setError('');
+    try {
+      await api(`/transfers/${id}/threads`, { method: 'PATCH', body: { threads: clamped } });
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setActing(false);
+    }
+  }
+
   async function remove() {
     if (!window.confirm('Delete this transfer record? Files already copied stay in the destination.')) return;
     try {
@@ -122,13 +136,14 @@ export default function TransferDetail() {
           )}
         </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
             <Stat label="Files" value={`${t.filesDone} / ${t.filesTotal}`} />
             <Stat
               label="Speed"
               value={t.status === 'running' ? `${formatBytes(t.speed)}/s (${((t.speed * 8) / 1e6).toFixed(1)} Mbps)` : '-'}
             />
             <Stat label="Speed limit" value={t.options.maxSpeedMbps ? `${t.options.maxSpeedMbps} Mbps` : 'Unlimited'} />
+            <Stat label="Threads" value={t.options.threads || 4} />
             <Stat label="ETA" value={t.status === 'running' ? formatEta(t.etaSeconds) : '-'} />
             <Stat label="Errors" value={t.errorsCount} />
           </div>
@@ -156,6 +171,28 @@ export default function TransferDetail() {
             {t.retryable && (
               <button className="btn-primary" disabled={acting} onClick={() => act('retry')}>Retry failed files</button>
             )}
+            <div className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1">
+              <span className="text-xs font-medium text-slate-500">Threads</span>
+              <button
+                type="button"
+                className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                disabled={acting || (t.options.threads || 4) <= 1}
+                onClick={() => changeThreads((t.options.threads || 4) - 1)}
+              >
+                −
+              </button>
+              <span className="min-w-[1.5rem] text-center text-xs font-semibold text-slate-800">
+                {t.options.threads || 4}
+              </span>
+              <button
+                type="button"
+                className="rounded border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                disabled={acting || (t.options.threads || 4) >= 20}
+                onClick={() => changeThreads((t.options.threads || 4) + 1)}
+              >
+                +
+              </button>
+            </div>
             {!finished && !editingSpeed && (
               <button
                 className="btn-secondary"

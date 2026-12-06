@@ -204,13 +204,21 @@ async function processTransfer(id) {
     await sub.subscribe(CONTROL_CHANNEL);
     sub.on('message', (_channel, message) => {
       try {
-        const { id, action, maxSpeedMbps } = JSON.parse(message);
+        const { id, action, maxSpeedMbps, threads } = JSON.parse(message);
         const tid = Number(id);
         if (['pause', 'cancel'].includes(action)) stopTransfer(tid, action);
         if (action === 'reload-speed') {
           const entry = running.get(tid);
           if (entry?.setSpeed) {
             entry.setSpeed(maxSpeedMbps);
+          } else if (entry) {
+            stopTransfer(tid, 'requeue', { requeueNow: true });
+          }
+        }
+        if (action === 'reload-threads') {
+          const entry = running.get(tid);
+          if (entry?.setThreads) {
+            entry.setThreads(threads);
           } else if (entry) {
             stopTransfer(tid, 'requeue', { requeueNow: true });
           }

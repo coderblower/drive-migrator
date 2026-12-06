@@ -114,26 +114,48 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
   // at the start of every run and again whenever they get old (or Google answers 403 for a file).
   let urlsFetchedAt = 0;
   let sessionDead = !options.photosSessionId;
-  const refreshBaseUrls = async () => {
-    if (sessionDead) return false;
-    try {
-      const freshItems = await listSessionMediaItems(options.photosSessionId, srcAccess.accessToken);
-      const byId = new Map(freshItems.map((m) => [m.id, m.baseUrl]));
-      for (const item of items) {
-        if (byId.has(item.id)) item.baseUrl = byId.get(item.id);
+  let refreshUrlPromise = null;
+  const refreshBaseUrls = () => {
+    if (sessionDead) return Promise.resolve(false);
+    if (refreshUrlPromise) return refreshUrlPromise;
+    refreshUrlPromise = (async () => {
+      try {
+        const freshItems = await listSessionMediaItems(options.photosSessionId, srcAccess.accessToken);
+        const byId = new Map(freshItems.map((m) => [m.id, m.baseUrl]));
+        for (const item of items) {
+          if (byId.has(item.id)) item.baseUrl = byId.get(item.id);
+        }
+        urlsFetchedAt = Date.now();
+        return true;
+      } catch (err) {
+        // Picker session expired / deleted: nothing more we can do for this run
+        sessionDead = true;
+        await q('INSERT INTO transfer_logs (transfer_id, level, message) VALUES (?,?,?)', [
+          id,
+          'error',
+          `Could not refresh Google Photos links (${String(err?.message || err).slice(0, 300)}). If files keep failing, create a new transfer and pick the missing photos again.`,
+        ]).catch(() => {});
+        return false;
+      } finally {
+        refreshUrlPromise = null;
       }
-      urlsFetchedAt = Date.now();
-      return true;
-    } catch (err) {
-      // Picker session expired / deleted: nothing more we can do for this run
-      sessionDead = true;
-      await q('INSERT INTO transfer_logs (transfer_id, level, message) VALUES (?,?,?)', [
-        id,
-        'error',
-        `Could not refresh Google Photos links (${String(err?.message || err).slice(0, 300)}). If files keep failing, create a new transfer and pick the missing photos again.`,
-      ]).catch(() => {});
-      return false;
-    }
+    })();
+    return refreshUrlPromise;
+  };
+
+  let refreshTokenPromise = null;
+  const ensureFreshToken = (force = false) => {
+    if (!force && Date.now() - tokenFetchedAt <= 45 * 60 * 1000) return Promise.resolve();
+    if (refreshTokenPromise) return refreshTokenPromise;
+    refreshTokenPromise = (async () => {
+      try {
+        srcAccess = await freshAccessToken(srcRefresh);
+        tokenFetchedAt = Date.now();
+      } finally {
+        refreshTokenPromise = null;
+      }
+    })();
+    return refreshTokenPromise;
   };
   await refreshBaseUrls();
 
@@ -150,14 +172,27 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
   let lastErrorMsg = null;
   let logged = 0;
 
+  const clampThreads = (n) => Math.max(1, Math.min(20, Math.round(Number(n) || 4)));
+  let targetThreads = clampThreads(options.threads);
   let windowBytes = 0;
   let windowStart = Date.now();
   let lastWrite = 0;
-  let activeThrottle = null;
+  const activeThrottles = new Set();
+  const activeControllers = new Set();
+
+  const syncThrottles = () => {
+    const m = Number(options.maxSpeedMbps);
+    const perThread = Number.isFinite(m) && m > 0 ? m / Math.max(1, activeThrottles.size) : null;
+    for (const th of activeThrottles) th.setMbps(perThread);
+  };
 
   entry.setSpeed = (mbps) => {
     options.maxSpeedMbps = mbps;
-    if (activeThrottle) activeThrottle.setMbps(mbps);
+    syncThrottles();
+  };
+
+  entry.abort = () => {
+    for (const ac of activeControllers) ac.abort();
   };
 
   const writeProgress = async (force = false) => {
@@ -213,13 +248,13 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
         await resp.body?.cancel().catch(() => {});
         lastErr = new Error(`${item.filename}: Google Photos download failed (HTTP ${status})`);
         if (status === 401) {
-          srcAccess = await freshAccessToken(srcRefresh);
-          tokenFetchedAt = Date.now();
+          await ensureFreshToken(true);
         } else if (status === 403 || status === 404 || status === 410) {
           // Do not hammer the session endpoint: refresh at most once every 20s.
-          // If the URLs are already fresh (or the session is gone) and Google still says 403, this file is
-          // really not downloadable right now: give up on it for this run (a later "Retry failed files" tries again).
-          if (Date.now() - urlsFetchedAt > 20 * 1000 && (await refreshBaseUrls())) continue;
+          // If another worker just refreshed URLs while we waited, retry with the fresh URL too.
+          const prevFetchedAt = urlsFetchedAt;
+          if (urlsFetchedAt > prevFetchedAt) continue;
+          if (Date.now() - prevFetchedAt > 20 * 1000 && (await refreshBaseUrls())) continue;
           break;
         } else if (status === 429 || status >= 500) {
           await sleep(2000 * 2 ** (attempt - 1));
@@ -235,40 +270,44 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
     throw lastErr || new Error(`${item.filename}: Google Photos download failed`);
   }
 
-  for (let idx = 0; idx < items.length; idx += 1) {
-    if (entry.action) break;
-    const item = items[idx];
-    if (item.done) continue;
+  let nextIdx = 0;
+  let activeWorkers = 0;
+  let processedCount = 0;
+  let resolvePool;
+  const poolDone = new Promise((r) => {
+    resolvePool = r;
+  });
+
+  async function processItem(item) {
     item.failed = false;
 
     // Refresh OAuth access token every 45 minutes for long backups
-    if (Date.now() - tokenFetchedAt > 45 * 60 * 1000) {
-      srcAccess = await freshAccessToken(srcRefresh);
-      tokenFetchedAt = Date.now();
-    }
+    await ensureFreshToken(false);
 
     const prev = existing.get(item.filename);
     if (options.duplicateMode === 'skip' && prev) {
       item.done = true;
       filesDone += 1;
       await writeProgress();
-      continue;
+      return;
     }
 
     const ac = new AbortController();
-    entry.abort = () => ac.abort();
+    activeControllers.add(ac);
     let itemBytes = 0;
+    let throttle = null;
 
     try {
       const resp = await openDownload(item, ac.signal);
 
-      const throttle = new ThrottleStream(options.maxSpeedMbps, (len) => {
+      throttle = new ThrottleStream(null, (len) => {
         itemBytes += len;
         bytesDone += len;
         windowBytes += len;
         writeProgress().catch(() => {});
       });
-      activeThrottle = throttle;
+      activeThrottles.add(throttle);
+      syncThrottles();
 
       const bodyStream = Readable.fromWeb(resp.body).pipe(throttle);
 
@@ -293,24 +332,63 @@ export async function runPhotosTransfer({ id, transfer: t, options, entry, setFi
       item.done = true;
       delete item.failed;
       filesDone += 1;
-      activeThrottle = null;
       await writeProgress(true);
     } catch (err) {
-      activeThrottle = null;
       bytesDone -= itemBytes; // this file did not make it, do not count its bytes
-      if (entry.action || ac.signal.aborted) break;
+      if (entry.action || ac.signal.aborted) return;
       item.failed = true;
       await logError(err?.message || `Failed to copy ${item.filename}`);
       await writeProgress(true);
     } finally {
-      entry.abort = null;
+      if (throttle) {
+        activeThrottles.delete(throttle);
+        syncThrottles();
+      }
+      activeControllers.delete(ac);
     }
 
     // Periodically persist item completion flags for resume safety
-    if (idx % 10 === 9) {
+    processedCount += 1;
+    if (processedCount % 10 === 0) {
       await q('UPDATE transfers SET options=? WHERE id=?', [JSON.stringify(options), id]).catch(() => {});
     }
   }
+
+  const runWorker = async () => {
+    activeWorkers += 1;
+    try {
+      while (!entry.action) {
+        if (activeWorkers > targetThreads) break;
+        const idx = nextIdx++;
+        if (idx >= items.length) break;
+        const item = items[idx];
+        if (item.done) continue;
+        await processItem(item);
+      }
+    } finally {
+      activeWorkers -= 1;
+      if (activeWorkers === 0 && (nextIdx >= items.length || entry.action)) {
+        resolvePool();
+      }
+    }
+  };
+
+  const spawnWorkers = () => {
+    while (!entry.action && activeWorkers < targetThreads && nextIdx < items.length) {
+      runWorker();
+    }
+    if (activeWorkers === 0) resolvePool();
+  };
+
+  entry.setThreads = (n) => {
+    targetThreads = clampThreads(n);
+    options.threads = targetThreads;
+    spawnWorkers();
+  };
+
+  spawnWorkers();
+  await poolDone;
+  entry.abort = null;
 
   await q('UPDATE transfers SET options=? WHERE id=?', [JSON.stringify(options), id]).catch(() => {});
   await writeProgress(true).catch(() => {});

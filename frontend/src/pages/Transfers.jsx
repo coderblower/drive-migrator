@@ -64,6 +64,7 @@ export default function Transfers() {
                 <div className="truncate text-xs text-slate-500">
                   {t.sourceEmail} → {t.destEmail} · {formatDate(t.createdAt)}
                   {t.options?.maxSpeedMbps ? ` · Max ${t.options.maxSpeedMbps} Mbps` : ''}
+                  {t.options?.threads ? ` · ${t.options.threads} threads` : ''}
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
