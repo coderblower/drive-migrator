@@ -128,7 +128,7 @@ async function processTransfer(id) {
         errorLines += 1;
         if (logged < MAX_LOGS_PER_RUN) {
           logged += 1;
-          q('INSERT INTO transfer_logs (transfer_id, level, message) VALUES (?,?,?)', [id, j.level, message]).catch(() => {});
+          q('INSERT INTO transfer_logs (transfer_id, level, message) VALUES (?,?,?)', [id, j.level, message]).catch(() => { });
         }
       }
     };
@@ -153,7 +153,7 @@ async function processTransfer(id) {
       child.on('close', (code, signal) => resolve({ code, signal }));
     });
 
-    await writeProgress().catch(() => {});
+    await writeProgress().catch(() => { });
 
     if (result.code === 0) {
       await setFinal(id, 'completed');
@@ -173,88 +173,88 @@ async function processTransfer(id) {
   }
 }
 
-function stopTransfer(id, action, { requeueNow = false } = {}) {
-  const entry = running.get(id);
-  if (!entry) return;
-  entry.action = action;
-  entry.requeueNow = requeueNow;
-  if (entry.abort) entry.abort();
-  const child = entry.child;
-  if (!child) return;
-  child.kill('SIGTERM');
-  setTimeout(() => child.exitCode === null && child.kill('SIGKILL'), 15000).unref();
-}
-
-async function main() {
-  try {
-    console.log(`Worker starting with ${await rcloneVersion()}`);
-  } catch {
-    console.error(`rclone not found (RCLONE_BIN=${config.rclone.bin}). Install it: https://rclone.org/install/`);
-    process.exit(1);
+  function stopTransfer(id, action, { requeueNow = false } = {}) {
+    const entry = running.get(id);
+    if (!entry) return;
+    entry.action = action;
+    entry.requeueNow = requeueNow;
+    if (entry.abort) entry.abort();
+    const child = entry.child;
+    if (!child) return;
+    child.kill('SIGTERM');
+    setTimeout(() => child.exitCode === null && child.kill('SIGKILL'), 15000).unref();
   }
 
-  // Transfers left 'running' by a crashed worker go back to the queue; then (re)enqueue everything queued.
-  // Duplicate jobs are harmless because processTransfer() claims atomically.
-  await q("UPDATE transfers SET status='queued' WHERE status='running'");
-  const pending = await q("SELECT id FROM transfers WHERE status='queued'");
-  for (const { id } of pending) await enqueueTransfer(id);
-  if (pending.length) console.log(`Re-enqueued ${pending.length} transfer(s)`);
-
-  const sub = newRedis();
-  await sub.subscribe(CONTROL_CHANNEL);
-  sub.on('message', (_channel, message) => {
+  async function main() {
     try {
-      const { id, action, maxSpeedMbps } = JSON.parse(message);
-      const tid = Number(id);
-      if (['pause', 'cancel'].includes(action)) stopTransfer(tid, action);
-      if (action === 'reload-speed') {
-        const entry = running.get(tid);
-        if (entry?.setSpeed) {
-          entry.setSpeed(maxSpeedMbps);
-        } else if (entry) {
-          stopTransfer(tid, 'requeue', { requeueNow: true });
-        }
-      }
+      console.log(`Worker starting with ${await rcloneVersion()}`);
     } catch {
-      /* ignore malformed control message */
+      console.error(`rclone not found (RCLONE_BIN=${config.rclone.bin}). Install it: https://rclone.org/install/`);
+      process.exit(1);
     }
-  });
 
-  const worker = new Worker(
-    QUEUE_NAME,
-    async (job) => {
-      const id = Number(job.data.transferId);
+    // Transfers left 'running' by a crashed worker go back to the queue; then (re)enqueue everything queued.
+    // Duplicate jobs are harmless because processTransfer() claims atomically.
+    await q("UPDATE transfers SET status='queued' WHERE status='running'");
+    const pending = await q("SELECT id FROM transfers WHERE status='queued'");
+    for (const { id } of pending) await enqueueTransfer(id);
+    if (pending.length) console.log(`Re-enqueued ${pending.length} transfer(s)`);
+
+    const sub = newRedis();
+    await sub.subscribe(CONTROL_CHANNEL);
+    sub.on('message', (_channel, message) => {
       try {
-        await processTransfer(id);
-      } catch (e) {
-        console.error(`Transfer ${id} crashed:`, e);
-        await setFinal(id, 'failed', `Internal worker error: ${e.message}`).catch(() => {});
+        const { id, action, maxSpeedMbps } = JSON.parse(message);
+        const tid = Number(id);
+        if (['pause', 'cancel'].includes(action)) stopTransfer(tid, action);
+        if (action === 'reload-speed') {
+          const entry = running.get(tid);
+          if (entry?.setSpeed) {
+            entry.setSpeed(maxSpeedMbps);
+          } else if (entry) {
+            stopTransfer(tid, 'requeue', { requeueNow: true });
+          }
+        }
+      } catch {
+        /* ignore malformed control message */
       }
-    },
-    { connection: newRedis(), concurrency: config.workerConcurrency, lockDuration: 60000 },
-  );
-  worker.on('error', (e) => console.error('Worker error:', e.message));
-  console.log(`Worker ready (concurrency ${config.workerConcurrency})`);
+    });
 
-  let shuttingDown = false;
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    console.log('Shutting down: stopping running transfers and re-queueing them...');
-    for (const id of running.keys()) stopTransfer(id, 'requeue');
-    const force = setTimeout(() => process.exit(1), 25000);
-    force.unref();
-    await worker.close();
-    await sub.quit();
-    await transferQueue.close();
-    await pool.end();
-    process.exit(0);
-  };
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
-}
+    const worker = new Worker(
+      QUEUE_NAME,
+      async (job) => {
+        const id = Number(job.data.transferId);
+        try {
+          await processTransfer(id);
+        } catch (e) {
+          console.error(`Transfer ${id} crashed:`, e);
+          await setFinal(id, 'failed', `Internal worker error: ${e.message}`).catch(() => { });
+        }
+      },
+      { connection: newRedis(), concurrency: config.workerConcurrency, lockDuration: 60000 },
+    );
+    worker.on('error', (e) => console.error('Worker error:', e.message));
+    console.log(`Worker ready (concurrency ${config.workerConcurrency})`);
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+    let shuttingDown = false;
+    const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log('Shutting down: stopping running transfers and re-queueing them...');
+      for (const id of running.keys()) stopTransfer(id, 'requeue');
+      const force = setTimeout(() => process.exit(1), 25000);
+      force.unref();
+      await worker.close();
+      await sub.quit();
+      await transferQueue.close();
+      await pool.end();
+      process.exit(0);
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
+  }
+
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });

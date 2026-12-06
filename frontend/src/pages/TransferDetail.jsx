@@ -118,90 +118,90 @@ export default function TransferDetail() {
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <Stat label="Files" value={`${t.filesDone} / ${t.filesTotal}`} />
-          <Stat
-            label="Speed"
-            value={t.status === 'running' ? `${formatBytes(t.speed)}/s (${((t.speed * 8) / 1e6).toFixed(1)} Mbps)` : '-'}
-          />
-          <Stat label="Speed limit" value={t.options.maxSpeedMbps ? `${t.options.maxSpeedMbps} Mbps` : 'Unlimited'} />
-          <Stat label="ETA" value={t.status === 'running' ? formatEta(t.etaSeconds) : '-'} />
-          <Stat label="Errors" value={t.errorsCount} />
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+            <Stat label="Files" value={`${t.filesDone} / ${t.filesTotal}`} />
+            <Stat
+              label="Speed"
+              value={t.status === 'running' ? `${formatBytes(t.speed)}/s (${((t.speed * 8) / 1e6).toFixed(1)} Mbps)` : '-'}
+            />
+            <Stat label="Speed limit" value={t.options.maxSpeedMbps ? `${t.options.maxSpeedMbps} Mbps` : 'Unlimited'} />
+            <Stat label="ETA" value={t.status === 'running' ? formatEta(t.etaSeconds) : '-'} />
+            <Stat label="Errors" value={t.errorsCount} />
+          </div>
+
+          <div className="grid grid-cols-1 gap-1 text-xs text-slate-500 sm:grid-cols-3">
+            <span>Created: {formatDate(t.createdAt)}</span>
+            <span>Started: {formatDate(t.startedAt)}</span>
+            <span>Finished: {formatDate(t.finishedAt)}</span>
+          </div>
+
+          {t.status === 'failed' && t.lastError && (
+            <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{t.lastError}</div>
+          )}
+
+          <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
+            {(t.status === 'running' || t.status === 'queued') && (
+              <button className="btn-secondary" disabled={acting} onClick={() => act('pause')}>Pause</button>
+            )}
+            {t.status === 'paused' && (
+              <button className="btn-primary" disabled={acting} onClick={() => act('resume')}>Resume</button>
+            )}
+            {['running', 'queued', 'paused'].includes(t.status) && (
+              <button className="btn-danger" disabled={acting} onClick={() => act('cancel')}>Cancel</button>
+            )}
+            {(t.status === 'failed' || t.status === 'cancelled') && (
+              <button className="btn-primary" disabled={acting} onClick={() => act('retry')}>Retry failed files</button>
+            )}
+            {!finished && !editingSpeed && (
+              <button
+                className="btn-secondary"
+                disabled={acting}
+                onClick={() => {
+                  setSpeedInput(t.options.maxSpeedMbps ? String(t.options.maxSpeedMbps) : '');
+                  setEditingSpeed(true);
+                }}
+              >
+                Set speed limit
+              </button>
+            )}
+            {editingSpeed && (
+              <form onSubmit={saveSpeed} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min="0.1"
+                  max="10000"
+                  step="0.5"
+                  className="input !w-32 !py-1.5 text-sm"
+                  placeholder="Unlimited"
+                  value={speedInput}
+                  onChange={(e) => setSpeedInput(e.target.value)}
+                />
+                <span className="text-xs text-slate-500">Mbps</span>
+                <button type="submit" className="btn-primary !py-1.5 text-xs" disabled={acting}>Apply</button>
+                <button type="button" className="btn-secondary !py-1.5 text-xs" onClick={() => setEditingSpeed(false)}>Cancel</button>
+              </form>
+            )}
+            {finished && (
+              <button className="btn-secondary ml-auto" onClick={remove}>Delete record</button>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-1 text-xs text-slate-500 sm:grid-cols-3">
-          <span>Created: {formatDate(t.createdAt)}</span>
-          <span>Started: {formatDate(t.startedAt)}</span>
-          <span>Finished: {formatDate(t.finishedAt)}</span>
-        </div>
-
-        {t.status === 'failed' && t.lastError && (
-          <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{t.lastError}</div>
-        )}
-
-        <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-4">
-          {(t.status === 'running' || t.status === 'queued') && (
-            <button className="btn-secondary" disabled={acting} onClick={() => act('pause')}>Pause</button>
-          )}
-          {t.status === 'paused' && (
-            <button className="btn-primary" disabled={acting} onClick={() => act('resume')}>Resume</button>
-          )}
-          {['running', 'queued', 'paused'].includes(t.status) && (
-            <button className="btn-danger" disabled={acting} onClick={() => act('cancel')}>Cancel</button>
-          )}
-          {(t.status === 'failed' || t.status === 'cancelled') && (
-            <button className="btn-primary" disabled={acting} onClick={() => act('retry')}>Retry failed files</button>
-          )}
-          {!finished && !editingSpeed && (
-            <button
-              className="btn-secondary"
-              disabled={acting}
-              onClick={() => {
-                setSpeedInput(t.options.maxSpeedMbps ? String(t.options.maxSpeedMbps) : '');
-                setEditingSpeed(true);
-              }}
-            >
-              Set speed limit
-            </button>
-          )}
-          {editingSpeed && (
-            <form onSubmit={saveSpeed} className="flex flex-wrap items-center gap-2">
-              <input
-                type="number"
-                min="0.1"
-                max="10000"
-                step="0.5"
-                className="input !w-32 !py-1.5 text-sm"
-                placeholder="Unlimited"
-                value={speedInput}
-                onChange={(e) => setSpeedInput(e.target.value)}
-              />
-              <span className="text-xs text-slate-500">Mbps</span>
-              <button type="submit" className="btn-primary !py-1.5 text-xs" disabled={acting}>Apply</button>
-              <button type="button" className="btn-secondary !py-1.5 text-xs" onClick={() => setEditingSpeed(false)}>Cancel</button>
-            </form>
-          )}
-          {finished && (
-            <button className="btn-secondary ml-auto" onClick={remove}>Delete record</button>
+        <div className="card">
+          <h2 className="font-semibold text-slate-900">Error log</h2>
+          {logs.length === 0 ? (
+            <p className="mt-2 text-sm text-slate-500">No errors.</p>
+          ) : (
+            <ul className="mt-3 max-h-72 space-y-1 overflow-y-auto text-xs">
+              {logs.map((l) => (
+                <li key={l.id} className="rounded bg-slate-50 px-2 py-1.5 font-mono text-slate-700">
+                  <span className="text-slate-400">{new Date(l.createdAt).toLocaleTimeString()} </span>
+                  {l.message}
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>
-
-      <div className="card">
-        <h2 className="font-semibold text-slate-900">Error log</h2>
-        {logs.length === 0 ? (
-          <p className="mt-2 text-sm text-slate-500">No errors.</p>
-        ) : (
-          <ul className="mt-3 max-h-72 space-y-1 overflow-y-auto text-xs">
-            {logs.map((l) => (
-              <li key={l.id} className="rounded bg-slate-50 px-2 py-1.5 font-mono text-slate-700">
-                <span className="text-slate-400">{new Date(l.createdAt).toLocaleTimeString()} </span>
-                {l.message}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
+      );
 }

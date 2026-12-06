@@ -20,13 +20,13 @@ export default function Transfers() {
       api('/transfers')
         .then((d) => !stop && setTransfers(d.transfers))
         .catch((e) => !stop && setError(e.message));
-    poll();
-    const timer = setInterval(poll, 4000);
-    return () => {
-      stop = true;
-      clearInterval(timer);
-    };
-  }, []);
+      poll();
+      const timer = setInterval(poll, 4000);
+      return () => {
+        stop = true;
+        clearInterval(timer);
+      };
+    }, []);
 
   async function act(e, id, action) {
     e.preventDefault();

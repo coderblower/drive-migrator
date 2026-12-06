@@ -108,3 +108,4 @@ router.delete('/:accountId/sessions/:sessionId', async (req, res) => {
 });
 
 export default router;
+

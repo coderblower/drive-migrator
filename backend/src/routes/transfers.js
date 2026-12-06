@@ -147,8 +147,8 @@ router.post('/', async (req, res) => {
   const result = await q(
     `INSERT INTO transfers
       (user_id, source_account_id, source_email, source_folder_id, source_folder_name, source_path, source_drive_id,
-       dest_account_id, dest_email, dest_folder_id, dest_folder_name, dest_path, dest_drive_id, options, files_total)
-     VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?, ?, ?)`,
+    dest_account_id, dest_email, dest_folder_id, dest_folder_name, dest_path, dest_drive_id, options, files_total)
+  VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?, ?, ?)`,
     [
       req.user.id, sid, srcAcc.email, src.id, src.name, src.path, src.driveId,
       did, dstAcc.email, dst.id, dst.name, dst.path, dst.driveId, JSON.stringify(opts),
@@ -182,7 +182,7 @@ router.post('/:id/pause', async (req, res) => {
   } else if (t.status === 'running') {
     await publishControl(t.id, 'pause');
   } else {
-    throw new HttpError(409, `Cannot pause a ${t.status} transfer`);
+    throw new HttpError(409, `Cannot pause a ${ t.status } transfer`);
   }
   res.json({ ok: true });
 });
@@ -195,7 +195,7 @@ router.post('/:id/cancel', async (req, res) => {
   } else if (t.status === 'running') {
     await publishControl(t.id, 'cancel');
   } else {
-    throw new HttpError(409, `Cannot cancel a ${t.status} transfer`);
+    throw new HttpError(409, `Cannot cancel a ${ t.status } transfer`);
   }
   res.json({ ok: true });
 });
@@ -221,7 +221,7 @@ router.post('/:id/retry', async (req, res) => {
 // PATCH /api/transfers/:id/speed  (update bandwidth limit in Mbps)
 router.patch('/:id/speed', async (req, res) => {
   const t = await getOwned(req);
-  if (!ACTIVE.includes(t.status)) throw new HttpError(409, `Cannot change speed on a ${t.status} transfer`);
+  if (!ACTIVE.includes(t.status)) throw new HttpError(409, `Cannot change speed on a ${ t.status } transfer`);
   const maxSpeedMbps = parseMaxSpeed(req.body?.maxSpeedMbps);
   const opts = parseJson(t.options) || {};
   opts.maxSpeedMbps = maxSpeedMbps;
